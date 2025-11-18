@@ -1,0 +1,28 @@
+apiVersion: kubeprober.erda.cloud/v1
+kind: TaskRecord
+metadata:
+  name: dev-2022021141100
+  namespace: default
+spec:
+  task_spec:
+    cluster:
+    - dev
+    create_from: gongcheng
+    description: dasdasdasdasdasd
+    probe:
+    - args:
+      - key=value
+      - key=value
+      - key=value
+      - key=value
+      description: for test
+      name: multi-cluster-test-probe
+    - name: probe-demo
+      args:
+      - demo
+      description: for demo
+    - name: probe-demo1
+      args:
+      - demo
+      description: for demo
+    timeout: 2000

@@ -1,0 +1,1 @@
+kubectl probe  node   /checkers/monitor-k8s-paas-sendsms/monitor_k8s_paas.sh

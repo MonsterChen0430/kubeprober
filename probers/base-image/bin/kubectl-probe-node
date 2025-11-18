@@ -1,0 +1,99 @@
+#!/bin/bash -x
+
+if [[ $1 == "" ]]
+then
+    echo "usage: kubectl probe name <script-file-name>"
+    exit 1
+fi
+NAMESPACE="kubeprober"
+LABEL="nsenter"
+SCRIPT=$1
+PARAMS=($(echo $@))
+SCRIPT_PARAM=$(echo $@ | sed -e 's/[^ ]* //')
+SCRIPT_FILE_NAME=$(basename $1)
+
+if [[ ${#PARAMS[@]} -le 1  ]];
+then
+  SCRIPT_PARAM=
+fi
+
+function format_output() {
+    cat $1 | awk -v ignore_info_flag="$ignore_info_flag" '
+        {
+            if($3 == "error" || $3 == "info")
+            {
+                num[$2]++
+                type[$2]=$3
+                msg=""
+                advice[$2]=$NF
+                node=sprintf("%-50s", $1);
+                item=sprintf("%-40s", $2);
+                result=sprintf("%-10s", $3);
+
+                for (i=4;i<=NF-1;i++) {msg=msg" "$i}
+                result_list[$2] = result_list[$2]"\n"node item result "|"msg
+            } else {
+                num[$2]
+            }
+        }
+        END{
+            for (i in num) {
+                count=num[i]
+                i_type=type[i]
+                if (num[i] == "") {count = 0}
+                print "========= " i, count, i_type, advice[i]" ========="
+                print result_list[i]
+            }
+        }
+    '
+}
+
+
+[ -e /tmp/fd1 ] || mkfifo /tmp/fd1
+exec 3<>/tmp/fd1
+rm -rf /tmp/fd1
+for ((i=1;i<=10;i++))
+do
+    echo >&3
+done
+
+
+for i in $(kubectl get pods -l name=$LABEL -o=custom-columns=NAME:.metadata.name  -n $NAMESPACE  --no-headers 2>/dev/null)
+do
+read -u 3
+{
+    kubectl cp $SCRIPT $i:/tmp -n $NAMESPACE 1>&2 2>/dev/null
+    if [[ $? != 0 ]];
+    then
+      continue
+    fi
+    nodeName=$(kubectl get pod $i -n kubeprober -o=jsonpath='{.spec.nodeName}')
+    kubectl exec $i -n $NAMESPACE -- bash /tmp/$SCRIPT_FILE_NAME $SCRIPT_PARAM  2>/dev/null |grep -v "cannot exec in a stopped state"| sed  "s/^/$nodeName /g"
+    echo >&3
+} &
+done > /tmp/.probe_host_origin_result
+
+wait
+
+format_output /tmp/.probe_host_origin_result > /tmp/.probe_host_result
+
+IFS_old=$IFS
+IFS=$'\n'
+for item in $(cat /tmp/.probe_host_result | grep "=======" | sort -k3)
+do
+    name=$(echo $item | awk -F" " '{print $2}')
+    number=$(echo $item | awk -F" " '{print $3}')
+
+    # append_line $name $number ""
+    if [[ $number == 0 ]]
+    then
+        report-status --name=$name --status=PASS --message="-" --probe="${KUBEPROBER_PROBE_NAME}" --advice="-"
+    else
+        type=$(echo $item | awk -F" " '{print $4}')
+        advice=$(echo "$item"| awk '{print $5}')
+        minfo=$(cat /tmp/.probe_host_result | grep -v "=======" | grep $name | grep $type | awk -F"|" '{print $NF}' | head -n 1 )
+        nodeList=$(cat /tmp/.probe_host_result | grep $name | grep $type | grep -v "====" | awk '{print $1}' | xargs echo)
+        message="$minfo, $type node: [ $nodeList ]"
+        report-status --name=$name --status=$type --message="$message" --probe="${KUBEPROBER_PROBE_NAME}"  --advice="${advice}"
+    fi
+done

@@ -1,0 +1,22 @@
+apiVersion: kubeprober.erda.cloud/v1
+kind: Task
+metadata:
+  name: probe-link-test1
+spec:
+  name: "dasdasdasdasdasd"
+  create_from: "gongcheng"
+  timeout: "10h"
+  probe:
+    - name: probe1
+      args:
+        - "key=value"
+        - "key=value"
+        - "key=value"
+        - "key=value"
+  schedule:
+    enable: "true"
+    cron: "* * * * *"
+    cluster:
+      - "test"
+      - "prod"
+      - "audio"

@@ -1,0 +1,3 @@
+test    prometheus-thanos-query-frontend.prometheus:9090
+prod    prometheus-thanos-query-frontend.prometheus:9090
+cbas    pro2-prometheus-server.prometheus

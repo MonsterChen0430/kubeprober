@@ -1,0 +1,19 @@
+apiVersion: kubeprober.erda.cloud/v1
+kind: Probe
+metadata:
+  name: probe-demo1
+  namespace: default
+  labels:
+    "probe/template": "true"
+spec:
+  template:
+    containers:
+    - args:
+      - demo
+      image: hub-dev.hexin.cn/k8s/demo-probe:demo3
+      name: hello-failed
+      resources:
+        requests:
+          cpu: 10m
+          memory: 50Mi
+    restartPolicy: Never

@@ -1,0 +1,135 @@
+
+---
+apiVersion: apiextensions.k8s.io/v1beta1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.4.1
+  creationTimestamp: null
+  name: reports.kubeprober.erda.cloud
+spec:
+  additionalPrinterColumns:
+  - JSONPath: .spec.result.probe_count
+    name: PROBE_COUNT
+    type: string
+  - JSONPath: .spec.result.items_count
+    name: CHECK_ITEMS
+    type: string
+  - JSONPath: .spec.result.error_count
+    name: ERROR_COUNT
+    type: string
+  - JSONPath: .spec.result.warning_count
+    name: WARNING_COUNT
+    type: string
+  - JSONPath: .spec.result.passing_rate
+    name: PASS_RATE
+    type: string
+  group: kubeprober.erda.cloud
+  names:
+    kind: Report
+    listKind: ReportList
+    plural: reports
+    singular: report
+  scope: Namespaced
+  subresources: {}
+  validation:
+    openAPIV3Schema:
+      description: Report is the Schema for the probes API
+      properties:
+        apiVersion:
+          description: 'APIVersion defines the versioned schema of this representation
+            of an object. Servers should convert recognized schemas to the latest
+            internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources'
+          type: string
+        kind:
+          description: 'Kind is a string value representing the REST resource this
+            object represents. Servers may infer this from the endpoint the client
+            submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds'
+          type: string
+        metadata:
+          type: object
+        spec:
+          description: TaskSpec defines the desired state of Report
+          properties:
+            cluster:
+              description: 集群
+              type: string
+            description:
+              description: 描述
+              type: string
+            probe:
+              description: 关联的巡检项
+              items:
+                properties:
+                  args:
+                    items:
+                      type: string
+                    type: array
+                  description:
+                    type: string
+                  name:
+                    type: string
+                required:
+                - args
+                - description
+                - name
+                type: object
+              type: array
+            result:
+              description: ReportResult defines  how many  the task  execute count
+              properties:
+                error_count:
+                  type: integer
+                items_count:
+                  type: integer
+                passing_rate:
+                  type: integer
+                probe_count:
+                  type: integer
+                warning_count:
+                  type: integer
+              type: object
+          type: object
+        status:
+          properties:
+            checkers:
+              items:
+                properties:
+                  advice:
+                    type: string
+                  lastRun:
+                    format: date-time
+                    type: string
+                  message:
+                    description: if not ok, keep error message
+                    type: string
+                  name:
+                    description: checker name
+                    type: string
+                  probe_name:
+                    type: string
+                  status:
+                    description: ERROR/WARN/WARN/UNKNOWN
+                    type: string
+                required:
+                - name
+                type: object
+              type: array
+            finish_time:
+              format: date-time
+              type: string
+            finished:
+              type: boolean
+          type: object
+      type: object
+  version: v1
+  versions:
+  - name: v1
+    served: true
+    storage: true
+status:
+  acceptedNames:
+    kind: ""
+    plural: ""
+  conditions: []
+  storedVersions: []

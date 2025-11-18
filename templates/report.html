@@ -1,0 +1,85 @@
+<style>
+    table, th, td {
+        border: 1px solid;
+        border-collapse: collapse;
+    }
+
+    ul li {
+        padding: 10px 0px;
+    }
+
+    th, td {
+        padding: 4px 14px;
+    }
+</style>
+
+<h3>巡检报告</h3>
+<ul>
+    <li>本次巡检项列表</li>
+    <table>
+        <tr>
+            <th>巡检项名称</th>
+            <th>描述</th>
+        </tr>
+        {{ $first := index . 0}}
+        {{ range $k ,$v  := $first.Spec.Probes  }}
+
+        <tr>
+            <td>{{$v.Name}}</td>
+            <td>{{$v.Description}}</td>
+        </tr>
+        {{ end }}
+
+    </table>
+    <li>巡检概要</li>
+    <table>
+        <tr>
+            <th>集群名称</th>
+            <th>巡检项数量</th>
+            <th>检查条目数</th>
+            <th>ERROR数</th>
+            <th>WARN数</th>
+            <th>通过率</th>
+        </tr>
+        {{ range $k,$v := . }}
+        <tr>
+            <td>{{$v.Spec.Cluster}}</td>
+            <td>{{$v.Spec.Result.ProbeCount}}</td>
+            <td>{{$v.Spec.Result.ItemsCount}}</td>
+            <td>{{$v.Spec.Result.ErrorCount}}</td>
+            <td>{{$v.Spec.Result.WarningCount}}</td>
+            <td>{{$v.Spec.Result.PassingRate}}%</td>
+        </tr>
+        {{ end }}
+
+    </table>
+    {{ range $k,$v := . }}
+    <li>{{$v.Spec.Cluster}}集群</li>
+    <table>
+        <tr>
+            <th>巡检项名称</th>
+            <th>检查项</th>
+            <th>状态</th>
+            <th>信息</th>
+            <th>建议</th>
+        </tr>
+        {{ range $b,$c := .Status.Checkers }}
+        <tr>
+            <td>{{$c.ProbeName}}</td>
+            <td>{{$c.Name}}</td>
+        {{ if eq $c.Status "ERROR"}}
+            <td  bgcolor="#FF5050">{{$c.Status}}</td>
+        {{ else if eq $c.Status "WARN" }}
+            <td bgcolor="#FFEF00">{{$c.Status}}</td>
+        {{ else if eq $c.Status "INFO" }}
+            <td bgcolor="#6BA5DD">{{$c.Status}}</td>
+        {{ else if eq $c.Status "PASS" }}
+            <td bgcolor="#45F745">{{$c.Status}}</td>
+        {{end}}
+            <td>{{$c.Message}}</td>
+            <td>{{$c.Advice}}</td>
+        </tr>
+        {{ end }}
+    </table>
+    {{ end }}
+</ul>

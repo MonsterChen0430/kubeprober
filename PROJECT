@@ -1,0 +1,16 @@
+domain: erda.cloud
+layout:
+- go.kubebuilder.io/v3
+projectName: kubeprober
+repo: gitlab.myhexin.com/k8s/kubeprober
+resources:
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: erda.cloud
+  group: kubeprober
+  kind: Cluster
+  path: gitlab.myhexin.com/k8s/kubeprober/pkg/probe-master/apis/v1
+  version: v1
+version: "3"
