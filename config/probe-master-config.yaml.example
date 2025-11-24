@@ -1,0 +1,22 @@
+# MySQL 配置
+mysql:
+  enable: true
+  host: "172.31.0.10"
+  port: 31070
+  user: "paas"
+  password: "your-password"
+  database: "ths_cloud"
+  maxOpenConns: 10
+  maxIdleConns: 5
+  connMaxLifetime: 1h
+
+# 代理服务配置
+proxy:
+  host: "paas.myhexin.com"
+  appKey: "your-app-key"
+  appSecret: "your-app-secret"
+  signMethod: "md5"
+  version: "1.0"
+  timeout: 5m
+  clusterSyncCycle: 5m
+

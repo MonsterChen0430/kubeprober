@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/spf13/pflag"
+	"gitlab.myhexin.com/k8s/kubeprober/cmd/probe-master/config"
 )
 
 type ProbeMasterOptions struct {
@@ -41,6 +42,12 @@ type ProbeMasterOptions struct {
 	HttpTimeout             time.Duration
 	ClusterSyncCycle        time.Duration
 	MySQL                   MySQLOptions
+
+	// 配置文件路径
+	ConfigFile string
+
+	// 配置（从文件加载或命令行参数）
+	Config *config.Config
 }
 
 type MySQLOptions struct {
@@ -77,9 +84,110 @@ func NewProbeMasterOptions() *ProbeMasterOptions {
 			Enable: false,
 			// 可选字段不设置默认值，使用 nil 表示未设置，将在 InitDB 中设置默认值
 		},
+		Config: &config.Config{},
 	}
 
+	// 设置默认值
+	setConfigDefaults(o.Config)
+
 	return o
+}
+
+// setConfigDefaults 设置配置默认值
+func setConfigDefaults(cfg *config.Config) {
+	if cfg.MySQL.Port == 0 {
+		cfg.MySQL.Port = 3306
+	}
+	if cfg.MySQL.User == "" {
+		cfg.MySQL.User = "root"
+	}
+	if cfg.MySQL.MaxOpenConns == 0 {
+		cfg.MySQL.MaxOpenConns = 10
+	}
+	if cfg.MySQL.MaxIdleConns == 0 {
+		cfg.MySQL.MaxIdleConns = 5
+	}
+	if cfg.MySQL.ConnMaxLifetime == 0 {
+		cfg.MySQL.ConnMaxLifetime = time.Hour
+	}
+	if cfg.Proxy.SignMethod == "" {
+		cfg.Proxy.SignMethod = "md5"
+	}
+	if cfg.Proxy.Version == "" {
+		cfg.Proxy.Version = "1.0"
+	}
+	if cfg.Proxy.Timeout == 0 {
+		cfg.Proxy.Timeout = 5 * time.Minute
+	}
+	if cfg.Proxy.ClusterSyncCycle == 0 {
+		cfg.Proxy.ClusterSyncCycle = 5 * time.Minute
+	}
+}
+
+// LoadConfig 加载配置文件
+func (o *ProbeMasterOptions) LoadConfig() error {
+	if o.ConfigFile == "" {
+		// 没有配置文件，使用默认值
+		o.Config = &config.Config{}
+		setConfigDefaults(o.Config)
+		return nil
+	}
+
+	cfg, err := config.LoadFromFile(o.ConfigFile)
+	if err != nil {
+		return err
+	}
+
+	o.Config = cfg
+
+	// 如果命令行参数没有设置，则使用配置文件中的值
+	// 注意：这里需要在 AddFlags 之后，命令行参数解析之前调用
+	// 所以实际的合并逻辑在 PostParseMySQLFlags 中处理
+
+	return nil
+}
+
+// MergeConfigToMySQL 将配置文件中的 MySQL 配置合并到 MySQLOptions（如果命令行参数未设置）
+func (o *ProbeMasterOptions) MergeConfigToMySQL() {
+	if o.Config == nil || !o.Config.MySQL.Enable {
+		return
+	}
+
+	// 如果命令行参数没有设置，则使用配置文件中的值
+	if o.MySQL.Host == "" && o.Config.MySQL.Host != "" {
+		o.MySQL.Host = o.Config.MySQL.Host
+	}
+	if o.MySQL.Database == "" && o.Config.MySQL.Database != "" {
+		o.MySQL.Database = o.Config.MySQL.Database
+	}
+	if o.MySQL.Port == nil && o.Config.MySQL.Port != 0 {
+		port := o.Config.MySQL.Port
+		o.MySQL.Port = &port
+	}
+	if o.MySQL.User == nil && o.Config.MySQL.User != "" {
+		user := o.Config.MySQL.User
+		o.MySQL.User = &user
+	}
+	if o.MySQL.Password == nil && o.Config.MySQL.Password != "" {
+		password := o.Config.MySQL.Password
+		o.MySQL.Password = &password
+	}
+	if o.MySQL.MaxOpenConns == nil && o.Config.MySQL.MaxOpenConns != 0 {
+		maxOpenConns := o.Config.MySQL.MaxOpenConns
+		o.MySQL.MaxOpenConns = &maxOpenConns
+	}
+	if o.MySQL.MaxIdleConns == nil && o.Config.MySQL.MaxIdleConns != 0 {
+		maxIdleConns := o.Config.MySQL.MaxIdleConns
+		o.MySQL.MaxIdleConns = &maxIdleConns
+	}
+	if o.MySQL.ConnMaxLifetime == nil && o.Config.MySQL.ConnMaxLifetime != 0 {
+		connMaxLifetime := o.Config.MySQL.ConnMaxLifetime
+		o.MySQL.ConnMaxLifetime = &connMaxLifetime
+	}
+	// Enable 字段：如果配置文件启用了，且命令行没有显式设置，则启用
+	if o.Config.MySQL.Enable {
+		o.MySQL.Enable = true
+	}
 }
 
 // ValidateOptions validates YurtAppOptions
@@ -109,6 +217,11 @@ func (o *ProbeMasterOptions) AddFlags(fs *pflag.FlagSet) {
 	fs.StringVar(&o.PaasHost, "paas-host", o.PaasHost, "PaasHost, paas host")
 	fs.DurationVar(&o.HttpTimeout, "proxy-timeout", o.HttpTimeout, "HttpTimeout, for proxy request ")
 	fs.DurationVar(&o.ClusterSyncCycle, "cluster-sync-cycle", o.ClusterSyncCycle, "ClusterSyncCycle, duration of cluster sync cycle ")
+
+	// 配置文件路径
+	fs.StringVar(&o.ConfigFile, "config", o.ConfigFile, "Path to configuration file (yaml format)")
+
+	// MySQL 命令行参数（可选，用于覆盖配置文件）
 	fs.BoolVar(&o.MySQL.Enable, "mysql-enable", o.MySQL.Enable, "Enable MySQL persistence")
 	fs.StringVar(&o.MySQL.Host, "mysql-host", o.MySQL.Host, "MySQL host (required if mysql-enable is true)")
 
@@ -136,40 +249,43 @@ func (o *ProbeMasterOptions) AddFlags(fs *pflag.FlagSet) {
 	_ = tempMaxOpenConns
 	_ = tempMaxIdleConns
 	_ = tempConnMaxLifetime
+
+	// Proxy 命令行参数（可选，用于覆盖配置文件）
+	fs.StringVar(&o.Config.Proxy.Host, "proxy-host", o.Config.Proxy.Host, "Proxy service host")
+	fs.StringVar(&o.Config.Proxy.AppKey, "proxy-app-key", o.Config.Proxy.AppKey, "Proxy app key")
+	fs.StringVar(&o.Config.Proxy.AppSecret, "proxy-app-secret", o.Config.Proxy.AppSecret, "Proxy app secret")
+	fs.StringVar(&o.Config.Proxy.SignMethod, "proxy-sign-method", o.Config.Proxy.SignMethod, "Proxy sign method")
+	fs.StringVar(&o.Config.Proxy.Version, "proxy-version", o.Config.Proxy.Version, "Proxy version")
+	fs.DurationVar(&o.Config.Proxy.Timeout, "proxy-timeout", o.Config.Proxy.Timeout, "Proxy request timeout")
+	fs.DurationVar(&o.Config.Proxy.ClusterSyncCycle, "proxy-cluster-sync-cycle", o.Config.Proxy.ClusterSyncCycle, "Proxy cluster sync cycle")
 }
 
 // PostParseMySQLFlags 在 flag 解析后调用，处理可选字段
-// 如果某个 flag 被设置了，从 flag 中读取值并设置到指针；否则保持 nil（使用默认值）
+// 从 flag 中读取值并设置到指针（即使使用默认值也会设置）
 func (o *ProbeMasterOptions) PostParseMySQLFlags(fs *pflag.FlagSet) {
-	// 检查哪些 flag 被设置了，如果设置了则从 flag 中读取值
-	if fs.Changed("mysql-port") {
-		if port, err := fs.GetInt("mysql-port"); err == nil {
-			o.MySQL.Port = &port
-		}
+	// 从 flag 中读取值（包括默认值和用户设置的值）
+	if port, err := fs.GetInt("mysql-port"); err == nil {
+		o.MySQL.Port = &port
 	}
-	if fs.Changed("mysql-user") {
-		if user, err := fs.GetString("mysql-user"); err == nil {
-			o.MySQL.User = &user
-		}
+	if user, err := fs.GetString("mysql-user"); err == nil {
+		o.MySQL.User = &user
 	}
+	// password 特殊处理：只有显式设置时才读取
 	if fs.Changed("mysql-password") {
 		if password, err := fs.GetString("mysql-password"); err == nil {
 			o.MySQL.Password = &password
 		}
 	}
-	if fs.Changed("mysql-max-open-conns") {
-		if maxOpenConns, err := fs.GetInt("mysql-max-open-conns"); err == nil {
-			o.MySQL.MaxOpenConns = &maxOpenConns
-		}
+	if maxOpenConns, err := fs.GetInt("mysql-max-open-conns"); err == nil {
+		o.MySQL.MaxOpenConns = &maxOpenConns
 	}
-	if fs.Changed("mysql-max-idle-conns") {
-		if maxIdleConns, err := fs.GetInt("mysql-max-idle-conns"); err == nil {
-			o.MySQL.MaxIdleConns = &maxIdleConns
-		}
+	if maxIdleConns, err := fs.GetInt("mysql-max-idle-conns"); err == nil {
+		o.MySQL.MaxIdleConns = &maxIdleConns
 	}
-	if fs.Changed("mysql-conn-max-lifetime") {
-		if connMaxLifetime, err := fs.GetDuration("mysql-conn-max-lifetime"); err == nil {
-			o.MySQL.ConnMaxLifetime = &connMaxLifetime
-		}
+	if connMaxLifetime, err := fs.GetDuration("mysql-conn-max-lifetime"); err == nil {
+		o.MySQL.ConnMaxLifetime = &connMaxLifetime
 	}
+
+	// 如果命令行参数没有设置，则使用配置文件中的值
+	o.MergeConfigToMySQL()
 }

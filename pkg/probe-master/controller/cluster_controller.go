@@ -132,7 +132,7 @@ func updateCmForCluster(cluster *kubeproberv1.Cluster) error {
 	return nil
 }
 
-//Generate k8sclient of cluster
+// Generate k8sclient of cluster
 func GenerateProbeClient(cluster *kubeproberv1.Cluster) (client.Client, error) {
 	var clusterToken []byte
 	var err error

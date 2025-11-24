@@ -23,6 +23,7 @@ import (
 	"github.com/go-logr/logr"
 	"gitlab.myhexin.com/k8s/kubeprober/apistructs"
 	kubeproberv1 "gitlab.myhexin.com/k8s/kubeprober/pkg/apis/kubeprober/v1"
+	proxyclient "gitlab.myhexin.com/k8s/kubeprober/pkg/probe-master/proxy-client"
 	"gitlab.myhexin.com/k8s/kubeprober/pkg/storage/converter"
 	"gitlab.myhexin.com/k8s/kubeprober/pkg/storage/dao"
 	"gitlab.myhexin.com/k8s/kubeprober/pkg/storage/models"
@@ -50,6 +51,7 @@ type ProbeTaskReconciler struct {
 	ProbeTaskResult        kubeproberv1.ProbeTaskComplete //不是协程安全的，不允许有重复的ProbeTask.Name
 	Recorder               record.EventRecorder
 	ExecutionDAO           *dao.ProbeExecutionDAO
+	ProxyConfig            *proxyclient.ProxyConfig // 代理服务配置，如果为 nil 则使用 tunnel
 }
 
 //+kubebuilder:rbac:groups=kubeprober.erda.cloud,resources=taskrecord,verbs=get;list;watch;create;update;patch;delete
@@ -158,6 +160,11 @@ func (r *ProbeTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 }
 
 func (r *ProbeTaskReconciler) deleteAllRelateResource(ctx context.Context, task *kubeproberv1.ProbeTask) error {
+	if r.ProxyConfig == nil || r.ProxyConfig.ProxyHost == "" {
+		klog.Errorf("ProxyConfig is not set, cannot delete resources")
+		return fmt.Errorf("ProxyConfig is not set")
+	}
+
 	// 遍历巡检任务需要的集群
 	for _, clusterName := range task.Spec.Cluster {
 		var cluster kubeproberv1.Cluster
@@ -165,55 +172,51 @@ func (r *ProbeTaskReconciler) deleteAllRelateResource(ctx context.Context, task 
 			klog.Errorf("delete Cluster(%s) relate resource fail: %v", clusterName, err)
 			continue
 		}
-		// 获取所有客户端
-		c, err := GenerateProbeClient(&cluster)
-		if err != nil {
-			klog.Errorf("delete Cluster(%s) relate resource fail: %v", clusterName, err)
+
+		// 使用代理服务从 Agent 删除 ProbeReport
+		clusterCode := clusterName // TODO: 如果需要，可以从 Cluster CRD 的某个字段或通过 /basicapp/cluster 接口获取映射
+		reportNamespace := cluster.Spec.ClusterConfig.ProbeNamespaces
+
+		if err := proxyclient.DeleteProbeReportFromAgent(
+			r.ProxyConfig,
+			clusterCode,
+			task.Name,
+			reportNamespace,
+		); err != nil {
+			klog.Errorf("delete Cluster(%s) ProbeReport fail: %v", clusterName, err)
 			continue
 		}
-		// 删除 ProbeReport
-		if err := c.Delete(ctx, &kubeproberv1.ProbeReport{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      task.Name,
-				Namespace: cluster.Spec.ClusterConfig.ProbeNamespaces,
-			},
-			TypeMeta: metav1.TypeMeta{
-				Kind:       "ProbeReport",
-				APIVersion: "kubeprober.erda.cloud/v1",
-			},
-		}); err != nil {
-			klog.Errorf("delete Cluster(%s) relate resource fail: %v", clusterName, err)
-			continue
-		}
+
 		// Probe, ProbeStatus, Job, Pod 等相关资源通过Owner关系，自动级联删除
 	}
 	return nil
 }
 
 func (r *ProbeTaskReconciler) CancelProbe(ctx context.Context, task *kubeproberv1.ProbeTask) error {
+	if r.ProxyConfig == nil || r.ProxyConfig.ProxyHost == "" {
+		klog.Errorf("ProxyConfig is not set, cannot cancel probes")
+		return fmt.Errorf("ProxyConfig is not set")
+	}
+
 	for _, clusterName := range task.Spec.Cluster {
 		var cluster kubeproberv1.Cluster
 		if err := r.Get(ctx, types.NamespacedName{Namespace: r.Namespace, Name: clusterName}, &cluster); err != nil {
 			return err
 		}
-		// 获取所有客户端
-		c, err := GenerateProbeClient(&cluster)
-		if err != nil {
-			return err
-		}
-		// 删除 Probe
+
+		// 使用代理服务从 Agent 删除 Probe
+		clusterCode := clusterName // TODO: 如果需要，可以从 Cluster CRD 的某个字段或通过 /basicapp/cluster 接口获取映射
+		probeNamespace := cluster.Spec.ClusterConfig.ProbeNamespaces
+
 		for _, probe := range task.Spec.Probes {
-			if err := c.Delete(ctx, &kubeproberv1.Probe{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      fmt.Sprintf("%s-%s", probe.Name, task.Name),
-					Namespace: cluster.Spec.ClusterConfig.ProbeNamespaces,
-				},
-				TypeMeta: metav1.TypeMeta{
-					Kind:       "Probe",
-					APIVersion: "kubeprober.erda.cloud/v1",
-				},
-			}); err != nil {
-				klog.Error(err)
+			probeName := fmt.Sprintf("%s-%s", probe.Name, task.Name)
+			if err := proxyclient.DeleteProbeFromAgent(
+				r.ProxyConfig,
+				clusterCode,
+				probeName,
+				probeNamespace,
+			); err != nil {
+				klog.Errorf("Failed to delete Probe %s/%s in cluster %s: %v", probeNamespace, probeName, clusterName, err)
 			}
 		}
 
@@ -224,8 +227,11 @@ func (r *ProbeTaskReconciler) CancelProbe(ctx context.Context, task *kubeproberv
 }
 
 func (r *ProbeTaskReconciler) CreateProbeAndReport(ctx context.Context, task *kubeproberv1.ProbeTask) error {
+	if r.ProxyConfig == nil || r.ProxyConfig.ProxyHost == "" {
+		return fmt.Errorf("ProxyConfig is not set, cannot create probes and reports")
+	}
+
 	errInfo := make(map[string]kubeproberv1.ClusterProbeError)
-	clients := map[string]*client.Client{}
 	clustersMap := map[string]*kubeproberv1.Cluster{}
 	clusterNames := task.Spec.Cluster
 	if len(clusterNames) > 0 && clusterNames[0] == "*" {
@@ -264,22 +270,11 @@ func (r *ProbeTaskReconciler) CreateProbeAndReport(ctx context.Context, task *ku
 		var cluster kubeproberv1.Cluster
 		if err := r.Get(ctx, types.NamespacedName{Namespace: r.Namespace, Name: clusterName}, &cluster); err != nil {
 			errInfo[clusterName] = kubeproberv1.ClusterProbeError{ClusterErr: fmt.Sprintf("get Cluster(%s) resource fail, %v", clusterName, err), ProbeErr: map[string]string{}}
-			clients[clusterName] = nil
 			clustersMap[clusterName] = nil
 			r.Recorder.Event(task, "Warning", "Create", errInfo[clusterName].ClusterErr)
 			continue
 		}
-		// 获取所有客户端
-		c, err := GenerateProbeClient(&cluster)
-		if err != nil {
-			errInfo[clusterName] = kubeproberv1.ClusterProbeError{ClusterErr: fmt.Sprintf("get cluster(%s) client fail, %v", clusterName, err), ProbeErr: map[string]string{}}
-			clients[clusterName] = nil
-			clustersMap[clusterName] = &cluster
-			r.Recorder.Event(task, "Warning", "Create", errInfo[clusterName].ClusterErr)
-			continue
-		}
 		errInfo[clusterName] = kubeproberv1.ClusterProbeError{ProbeErr: map[string]string{}}
-		clients[clusterName] = &c
 		clustersMap[clusterName] = &cluster
 	}
 	// 生成本次需要执行的巡检项模板
@@ -325,35 +320,39 @@ func (r *ProbeTaskReconciler) CreateProbeAndReport(ctx context.Context, task *ku
 	}
 	// 遍历创建
 	bol1, bol2 := true, true
-	for clusterName, c := range clients {
-		if c == nil {
+	for clusterName, cluster := range clustersMap {
+		if cluster == nil {
 			continue
 		}
 		report := reportTemplate.DeepCopy()
 		klog.V(1).Infoln(report.TypeMeta, reportTemplate.TypeMeta)
 		report.TypeMeta = reportTemplate.TypeMeta
 		report.Spec.Cluster = clusterName
-		ns := clustersMap[clusterName].Spec.ClusterConfig.ProbeNamespaces
+		ns := cluster.Spec.ClusterConfig.ProbeNamespaces
 		report.Namespace = ns
-		// 创建报告
-		if err := (*c).Create(ctx, report); err != nil {
+
+		// 使用代理服务在 Agent 创建 ProbeReport
+		clusterCode := clusterName // TODO: 如果需要，可以从 Cluster CRD 的某个字段或通过 /basicapp/cluster 接口获取映射
+		if err := proxyclient.CreateProbeReportInAgent(r.ProxyConfig, clusterCode, report); err != nil {
 			if entry, ok := errInfo[clusterName]; ok {
-				entry.ClusterErr = fmt.Sprintf("create report %s/%s fail ,node cluster: %s", ns, report.Name, clusterName)
+				entry.ClusterErr = fmt.Sprintf("create report %s/%s fail ,node cluster: %s, err: %v", ns, report.Name, clusterName, err)
 				errInfo[clusterName] = entry
 				r.Recorder.Event(task, "Warning", "Create", entry.ClusterErr)
 			}
 			continue
 		}
+
 		// 判断是否生成成功，获取UID
-		report1 := &kubeproberv1.ProbeReport{}
-		if err := (*c).Get(ctx, types.NamespacedName{Namespace: ns, Name: report.Name}, report1); err != nil {
+		report1, err := proxyclient.GetProbeReportFromAgent(r.ProxyConfig, clusterCode, report.Name, ns)
+		if err != nil || report1 == nil {
 			if entry, ok := errInfo[clusterName]; ok {
-				entry.ClusterErr = fmt.Sprintf("get report %s/%s fail ,node cluster: %s", ns, report.Name, clusterName)
+				entry.ClusterErr = fmt.Sprintf("get report %s/%s fail ,node cluster: %s, err: %v", ns, report.Name, clusterName, err)
 				errInfo[clusterName] = entry
 			}
 			continue
 		}
 		klog.V(1).Infoln(report1.Kind, report1.APIVersion, report1.Name, report1.UID)
+
 		// 创建巡检探针
 		for _, template := range probes {
 			probe := template.DeepCopy()
@@ -368,9 +367,8 @@ func (r *ProbeTaskReconciler) CreateProbeAndReport(ctx context.Context, task *ku
 				Controller:         &bol1,
 				BlockOwnerDeletion: &bol2,
 			}}
-			err := (*c).Create(ctx, probe)
-			if err != nil {
-				errInfo[clusterName].ProbeErr[probe.Name] = fmt.Sprintf("create probe-once %s/%s fail ,node cluster: %s", ns, report.Name, clusterName)
+			if err := proxyclient.CreateProbeInAgent(r.ProxyConfig, clusterCode, probe, ns); err != nil {
+				errInfo[clusterName].ProbeErr[probe.Name] = fmt.Sprintf("create probe-once %s/%s fail ,node cluster: %s, err: %v", ns, report.Name, clusterName, err)
 				continue
 			}
 		}
@@ -604,19 +602,32 @@ func (r *ProbeTaskReconciler) syncProbeReportResults(ctx context.Context, task *
 			continue
 		}
 
-		// 获取集群客户端
-		clusterClient, err := GenerateProbeClient(&cluster)
-		if err != nil {
-			klog.V(2).Infof("Failed to get client for cluster %s: %v", clusterName, err)
+		var report *kubeproberv1.ProbeReport
+		var err error
+		reportName := task.Name
+		reportNamespace := cluster.Spec.ClusterConfig.ProbeNamespaces
+
+		// 使用代理服务从 Agent 获取 ProbeReport
+		if r.ProxyConfig == nil || r.ProxyConfig.ProxyHost == "" {
+			klog.Errorf("ProxyConfig is not set, cannot get ProbeReport from cluster %s", clusterName)
 			continue
 		}
 
-		// 获取 ProbeReport
-		report := &kubeproberv1.ProbeReport{}
-		reportName := task.Name
-		reportNamespace := cluster.Spec.ClusterConfig.ProbeNamespaces
-		if err := clusterClient.Get(ctx, types.NamespacedName{Namespace: reportNamespace, Name: reportName}, report); err != nil {
-			klog.V(2).Infof("ProbeReport %s/%s not found in cluster %s: %v", reportNamespace, reportName, clusterName, err)
+		// 注意：这里使用 clusterName 作为 clusterCode，如果需要映射关系，需要从 /basicapp/cluster 接口获取
+		clusterCode := clusterName // TODO: 如果需要，可以从 Cluster CRD 的某个字段或通过 /basicapp/cluster 接口获取映射
+
+		report, err = proxyclient.GetProbeReportFromAgent(
+			r.ProxyConfig,
+			clusterCode,
+			reportName,
+			reportNamespace,
+		)
+		if err != nil {
+			klog.V(2).Infof("Failed to get ProbeReport from agent for cluster %s (code: %s): %v", clusterName, clusterCode, err)
+			continue
+		}
+		if report == nil {
+			klog.V(2).Infof("ProbeReport %s/%s not found in cluster %s", reportNamespace, reportName, clusterName)
 			continue
 		}
 
@@ -674,7 +685,7 @@ func (r *ProbeTaskReconciler) syncProbeReportResultsToMySQL(ctx context.Context,
 
 	// 更新执行记录的统计信息
 	if totalItems > 0 {
-		passItems := totalItems - warningItems - errorItems
+		passItems := totalItems - errorItems
 		successRate = float64(passItems) / float64(totalItems) * 100
 
 		record, err := r.ExecutionDAO.GetExecutionRecord(taskTemplateUUID, executionRecordName)

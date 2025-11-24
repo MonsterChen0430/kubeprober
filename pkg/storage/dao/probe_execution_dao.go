@@ -214,6 +214,7 @@ ON DUPLICATE KEY UPDATE
 			tx.Rollback()
 			return err
 		}
+
 	}
 	return tx.Commit()
 }
